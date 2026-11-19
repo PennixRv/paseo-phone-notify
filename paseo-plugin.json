@@ -1,0 +1,9 @@
+{
+  "id": "phone-notify",
+  "name": "Phone notify",
+  "description": "Push finished turns, failures, and permission requests to phones already registered with this daemon.",
+  "media": ["assets/screenshot.png"],
+  "requirements": {
+    "paseo": ">=0.16.1"
+  }
+}
