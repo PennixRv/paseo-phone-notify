@@ -1,7 +1,7 @@
 {
   "name": "phone-notify",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Push finished turns, failures, and permission requests to phones already registered with this daemon.",
   "files": [
     "paseo-plugin.json",

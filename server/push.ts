@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
@@ -63,9 +63,39 @@ export function readServerId(home: string): string | null {
   }
 }
 
+function markdownToText(text: string): string {
+  // Preserve code and escaped punctuation while removing surrounding Markdown syntax.
+  const literals: string[] = [];
+  const preserve = (value: string) => "\0" + (literals.push(value) - 1) + "\0";
+
+  return text
+    .replace(/\0/g, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n([\s\S]*?)^[ \t]*\1[ \t]*$/gm,
+      (_block, _fence, code: string) => preserve(code))
+    .replace(/(?<![\\`])(`+)(?!`)([^\n]+?)(?<!`)\1(?!`)/g,
+      (_span, _delimiter, code: string) => preserve(code))
+    .replace(/\\([\\\x60*_\[\]{}()#+\-.!|>~])/g, (_escape, value: string) => preserve(value))
+    .replace(/^[ \t]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/gm, "")
+    .replace(/^[ \t]*\|(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*$/gm, "")
+    .replace(/^[ \t]*\|([^\n]*)\|[ \t]*$/gm, (_row, cells: string) => cells.split("|").join(" "))
+    .replace(/^[ \t]*(?:(?:#{1,6}|[-+*]|\d+[.)])[ \t]+|>[ \t]*)+/gm, "")
+    .replace(/!?\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, "$1")
+    .replace(/<(https?:\/\/[^<>\s]+)>/g, "$1")
+    .replace(/\*\*\*(\S(?:[^\n]*?\S)?)\*\*\*/g, "$1")
+    .replace(/\*\*(\S(?:[^\n]*?\S)?)\*\*/g, "$1")
+    .replace(/(?<![\p{L}\p{N}_])__(\S(?:[^\n]*?\S)?)__(?![\p{L}\p{N}_])/gu, "$1")
+    .replace(/(?<!\*)\*(?![\s*])([^*\n]+)\*(?!\*)/g, "$1")
+    .replace(/(?<![\p{L}\p{N}_])_(?![\s_])([^_\n]+)_(?![\p{L}\p{N}_])/gu, "$1")
+    .replace(/~~(\S(?:[^\n]*?\S)?)~~/g, "$1")
+    .replace(/\0(\d+)\0/g, (_placeholder, index: string) => literals[Number(index)])
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function previewText(text: string | null | undefined): string | null {
   if (!text) return null;
-  const normalized = text.replace(/\s+/g, " ").trim();
+  const normalized = markdownToText(text);
   if (!normalized) return null;
   if (normalized.length <= PREVIEW_LIMIT) return normalized;
   const trimmed = normalized.slice(0, PREVIEW_LIMIT - 3).trimEnd();
@@ -82,6 +112,7 @@ export async function sendPhonePush(message: PhonePush): Promise<PhonePushResult
     };
   }
 
+  const title = hostname() + " · " + (markdownToText(message.title) || "Phone notify");
   let response: Response;
   try {
     response = await fetch(EXPO_PUSH_URL, {
@@ -93,7 +124,7 @@ export async function sendPhonePush(message: PhonePush): Promise<PhonePushResult
       body: JSON.stringify(
         tokens.map((token) => ({
           to: token,
-          title: message.title,
+          title,
           body: message.body,
           sound: "default",
           ...(message.data ? { data: message.data } : {}),
