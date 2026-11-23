@@ -1,8 +1,15 @@
-import type { PluginHookAgent, PluginSettings, PluginTurnOutcome } from "@getpaseo/plugin/server";
-import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
-import type { PaseoApi } from "@getpaseo/client";
+import type {
+  PluginHandlerContext,
+  PluginHookAgent,
+  PluginHookEvents,
+  PluginSettings,
+  PluginTurnOutcome,
+} from "@getpaseo/plugin/server";
 import { preferences, type NotifyPreferences } from "../shared/preferences";
 import { paseoHome, previewText, readServerId, sendPhonePush, type PhonePushResult } from "./push";
+
+type PaseoApi = PluginHandlerContext["paseo"];
+type AgentPermissionRequest = PluginHookEvents["agent.permission.before"]["request"];
 
 type SettingsHandle = PluginSettings<typeof preferences.schema>;
 
@@ -144,14 +151,11 @@ async function latestAssistantPreview(
       wholeTurns: true,
     });
     const entries = (page.entries ?? []) as TimelineEntry[];
-    const chunks: string[] = [];
-    for (const entry of entries) {
-      if (entry.turnId !== turnId) continue;
-      if (entry.item?.type === "assistant_message" && typeof entry.item.text === "string") {
-        chunks.push(entry.item.text);
-      }
-    }
-    return previewText(chunks.join(""));
+    const lastReply = entries.findLast(
+      ({ turnId: entryTurnId, item }) =>
+        entryTurnId === turnId && item?.type === "assistant_message" && Boolean(item.text?.trim()),
+    );
+    return previewText(lastReply?.item?.text);
   } catch (error) {
     console.error(
       "phone-notify: timeline read failed",
