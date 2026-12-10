@@ -29,7 +29,7 @@ interface TimelineEntry {
 }
 
 export function createNotifier(settings: SettingsHandle) {
-  const pendingPermission = new Set<string>();
+  const pendingPermission = new Map<string, symbol>();
 
   return {
     onTurn(event: {
@@ -42,13 +42,16 @@ export function createNotifier(settings: SettingsHandle) {
     },
     async onPermission(event: { agent: PluginHookAgent; request: AgentPermissionRequest }) {
       if (pendingPermission.has(event.agent.id)) return;
-      pendingPermission.add(event.agent.id);
+      const token = Symbol();
+      pendingPermission.set(event.agent.id, token);
       let accepted = false;
       try {
         const result = await deliverPermission(settings, event);
         accepted = result.status === "accepted";
       } finally {
-        if (!accepted) pendingPermission.delete(event.agent.id);
+        if (!accepted && pendingPermission.get(event.agent.id) === token) {
+          pendingPermission.delete(event.agent.id);
+        }
       }
     },
     onPermissionResolved(agentId: string) {

@@ -154,6 +154,29 @@ test("permission rejection releases deduplication so the next request can retry"
   assert.equal(fetchMock.mock.callCount(), 2);
 });
 
+test("late failure of a resolved permission cannot clear the next pending request", { timeout: 2_000 }, async () => {
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const responses = [first.promise, second.promise];
+  fetchMock.mock.mockImplementation(() => responses.shift() ?? accepted());
+  const firstPending = notifier.onPermission(permission);
+  await new Promise(setImmediate);
+  notifier.onPermissionResolved(agent.id);
+  const secondPending = notifier.onPermission(permission);
+  await new Promise(setImmediate);
+  try {
+    assert.equal(fetchMock.mock.callCount(), 2);
+    first.reject(new Error("Fixture late failure"));
+    await firstPending;
+    await notifier.onPermission(permission);
+    assert.equal(fetchMock.mock.callCount(), 2);
+  } finally {
+    first.resolve(accepted());
+    second.resolve(accepted());
+    await Promise.all([firstPending, secondPending]);
+  }
+});
+
 test("test RPC sends fixed content without reading session content or routing data", async () => {
   const result = await notifier.test();
   assert.equal(testPush.output.parse(result).status, "accepted");
