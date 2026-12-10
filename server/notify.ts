@@ -12,6 +12,16 @@ type PaseoApi = PluginHandlerContext["paseo"];
 type AgentPermissionRequest = PluginHookEvents["agent.permission.before"]["request"];
 
 type SettingsHandle = PluginSettings<typeof preferences.schema>;
+const readyPreferences = preferences.schema.extend({
+  enabled: preferences.schema.shape.enabled.removeDefault(),
+  onCompleted: preferences.schema.shape.onCompleted.removeDefault(),
+  onFailed: preferences.schema.shape.onFailed.removeDefault(),
+  onPermission: preferences.schema.shape.onPermission.removeDefault(),
+  onCanceled: preferences.schema.shape.onCanceled.removeDefault(),
+  includeSubagents: preferences.schema.shape.includeSubagents.removeDefault(),
+});
+const SETTINGS_ERROR =
+  "Phone notify settings are unavailable or invalid. Open Plugins > Phone notify and reload or restore defaults before sending.";
 
 interface TimelineEntry {
   turnId?: string | null;
@@ -30,19 +40,30 @@ export function createNotifier(settings: SettingsHandle) {
     }) {
       return deliverTurn(settings, event);
     },
-    onPermission(event: { agent: PluginHookAgent; request: AgentPermissionRequest }) {
-      if (pendingPermission.has(event.agent.id)) return Promise.resolve();
+    async onPermission(event: { agent: PluginHookAgent; request: AgentPermissionRequest }) {
+      if (pendingPermission.has(event.agent.id)) return;
       pendingPermission.add(event.agent.id);
-      return deliverPermission(settings, event).then((result) => {
-        if (result.detail === "skipped" || result.status !== "sent") {
-          pendingPermission.delete(event.agent.id);
-        }
-      });
+      let accepted = false;
+      try {
+        const result = await deliverPermission(settings, event);
+        accepted = result.status === "accepted";
+      } finally {
+        if (!accepted) pendingPermission.delete(event.agent.id);
+      }
     },
     onPermissionResolved(agentId: string) {
       pendingPermission.delete(agentId);
     },
-    test(): Promise<PhonePushResult> {
+    async test(): Promise<PhonePushResult> {
+      const prefs = await readPreferences(settings);
+      if (!prefs) return { devices: 0, status: "failed", detail: SETTINGS_ERROR };
+      if (!prefs.enabled) {
+        return {
+          devices: 0,
+          status: "skipped",
+          detail: "Phone notify is disabled. Enable it before sending a test.",
+        };
+      }
       return sendPhonePush({
         title: "Phone notify",
         body: "Test notification. Finished turns, failures, and requests that need you will also be sent to this phone.",
@@ -61,7 +82,7 @@ async function deliverTurn(
   },
 ): Promise<void> {
   const prefs = await readPreferences(settings);
-  if (!prefs.enabled || !shouldNotifyAgent(event.agent, prefs)) return;
+  if (!prefs || !prefs.enabled || !shouldNotifyAgent(event.agent, prefs)) return;
   if (event.outcome.kind === "completed" && !prefs.onCompleted) return;
   if (event.outcome.kind === "failed" && !prefs.onFailed) return;
   if (event.outcome.kind === "canceled" && !prefs.onCanceled) return;
@@ -88,8 +109,13 @@ async function deliverPermission(
   event: { agent: PluginHookAgent; request: AgentPermissionRequest },
 ): Promise<PhonePushResult> {
   const prefs = await readPreferences(settings);
+  if (!prefs) return { devices: 0, status: "failed", detail: SETTINGS_ERROR };
   if (!prefs.enabled || !prefs.onPermission || !shouldNotifyAgent(event.agent, prefs)) {
-    return { devices: 0, status: "sent", detail: "skipped" };
+    return {
+      devices: 0,
+      status: "skipped",
+      detail: "Permission notification is disabled for this agent.",
+    };
   }
   const result = await sendPhonePush({
     title: `${agentName(event.agent)} needs you`,
@@ -100,17 +126,18 @@ async function deliverPermission(
   return result;
 }
 
-async function readPreferences(settings: SettingsHandle): Promise<NotifyPreferences> {
+async function readPreferences(settings: SettingsHandle): Promise<NotifyPreferences | null> {
   try {
     const state = await settings.read();
-    if (state.status === "ready") return state.values;
-  } catch (error) {
-    console.error(
-      "phone-notify: settings read failed",
-      error instanceof Error ? error.message : "unknown",
-    );
+    if (state.status === "ready") {
+      const parsed = readyPreferences.safeParse(state.values);
+      if (parsed.success) return parsed.data;
+    }
+  } catch {
+    // A failed read is not a first-run initialization.
   }
-  return preferences.schema.parse({});
+  console.error("phone-notify:", SETTINGS_ERROR);
+  return null;
 }
 
 function shouldNotifyAgent(agent: PluginHookAgent, prefs: NotifyPreferences): boolean {
@@ -190,8 +217,8 @@ function attentionData(
 }
 
 function logResult(agentId: string, reason: string, result: PhonePushResult): void {
-  if (result.detail === "skipped") return;
+  if (result.status === "skipped") return;
   const line = `phone-notify: ${reason} agent=${agentId} devices=${result.devices} status=${result.status}`;
-  if (result.status === "sent") console.log(line);
+  if (result.status === "accepted") console.log(line);
   else console.error(line, result.detail);
 }

@@ -6,7 +6,7 @@ export const testPush = defineRpc({
   input: z.object({}),
   output: z.object({
     devices: z.number(),
-    status: z.enum(["sent", "no-device", "failed"]),
+    status: z.enum(["accepted", "skipped", "no-device", "failed"]),
     detail: z.string(),
   }),
 });

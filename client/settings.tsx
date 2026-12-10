@@ -112,9 +112,9 @@ function NotifyControls({
         />
       </SettingsCard>
       <SettingsAction
-        label="Check delivery"
-        actionLabel={testing ? "Sending…" : "Send test notification"}
-        disabled={testing}
+        label="Test push request"
+        actionLabel={testing ? "Sending request…" : "Send test notification"}
+        disabled={testing || !settings.values.enabled || settings.saving}
         onPress={onTest}
       />
       {testDetail ? (

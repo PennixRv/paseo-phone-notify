@@ -1,9 +1,21 @@
 import { readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
 const PREVIEW_LIMIT = 220;
+const PUSH_TIMEOUT_MS = 10_000;
+const expoPushResponse = z.object({
+  data: z.array(z.discriminatedUnion("status", [
+    z.object({ status: z.literal("ok"), id: z.string().min(1) }),
+    z.object({
+      status: z.literal("error"),
+      message: z.string().optional(),
+      details: z.object({ error: z.string().optional() }).optional(),
+    }),
+  ])),
+});
 
 export interface PhonePush {
   title: string;
@@ -13,7 +25,7 @@ export interface PhonePush {
 
 export interface PhonePushResult {
   devices: number;
-  status: "sent" | "no-device" | "failed";
+  status: "accepted" | "skipped" | "no-device" | "failed";
   detail: string;
 }
 
@@ -113,10 +125,12 @@ export async function sendPhonePush(message: PhonePush): Promise<PhonePushResult
   }
 
   const title = hostname() + " · " + (markdownToText(message.title) || "Phone notify");
-  let response: Response;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), PUSH_TIMEOUT_MS);
   try {
-    response = await fetch(EXPO_PUSH_URL, {
+    const response = await fetch(EXPO_PUSH_URL, {
       method: "POST",
+      signal: controller.signal,
       headers: {
         accept: "application/json",
         "content-type": "application/json",
@@ -131,48 +145,45 @@ export async function sendPhonePush(message: PhonePush): Promise<PhonePushResult
         })),
       ),
     });
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : "Network request failed";
-    return { devices: tokens.length, status: "failed", detail };
-  }
 
-  if (!response.ok) {
+    if (!response.ok) {
+      return {
+        devices: tokens.length,
+        status: "failed",
+        detail: `Expo returned HTTP ${response.status}. Acceptance was not confirmed.`,
+      };
+    }
+
+    const parsed = expoPushResponse.safeParse(await response.json());
+    if (!parsed.success || parsed.data.data.length !== tokens.length) {
+      return {
+        devices: tokens.length,
+        status: "failed",
+        detail: "Expo returned an invalid push ticket response. Acceptance was not confirmed.",
+      };
+    }
+    const failure = parsed.data.data.find((ticket) => ticket.status === "error");
+    if (failure) {
+      return {
+        devices: tokens.length,
+        status: "failed",
+        detail: failure.message ?? failure.details?.error ?? "Expo rejected the notification",
+      };
+    }
     return {
       devices: tokens.length,
-      status: "failed",
-      detail: `Expo returned HTTP ${response.status}`,
+      status: "accepted",
+      detail: `Expo accepted notifications for ${tokens.length} phone subscription(s). Device delivery is not confirmed.`,
     };
-  }
-
-  let payload: unknown;
-  try {
-    payload = (await response.json()) as unknown;
   } catch {
-    return { devices: tokens.length, status: "sent", detail: `Sent to ${tokens.length} phone(s).` };
-  }
-
-  const tickets = expoTickets(payload);
-  const failure = tickets.find((ticket) => ticket.status === "error");
-  if (failure) {
     return {
       devices: tokens.length,
       status: "failed",
-      detail: failure.message ?? failure.details?.error ?? "Expo rejected the notification",
+      detail: controller.signal.aborted
+        ? "Push request timed out. Acceptance and device delivery are unconfirmed."
+        : "Push request or receipt could not be read. Acceptance and device delivery are unconfirmed.",
     };
+  } finally {
+    clearTimeout(timeout);
   }
-
-  return { devices: tokens.length, status: "sent", detail: `Sent to ${tokens.length} phone(s).` };
-}
-
-function expoTickets(payload: unknown): ExpoTicket[] {
-  if (!payload || typeof payload !== "object") return [];
-  const data = (payload as { data?: unknown }).data;
-  if (!Array.isArray(data)) return [];
-  return data.filter((ticket): ticket is ExpoTicket => !!ticket && typeof ticket === "object");
-}
-
-interface ExpoTicket {
-  status?: string;
-  message?: string;
-  details?: { error?: string };
 }

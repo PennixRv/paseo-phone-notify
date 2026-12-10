@@ -18,6 +18,7 @@
     "assets/"
   ],
   "scripts": {
+    "test": "node --import ./tests/register.mjs --test tests/*.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
