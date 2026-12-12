@@ -14,7 +14,7 @@ export default function contribute(server: PluginServerContext) {
     await notifier.onPermission(event);
   });
   const removeResolved = server.addHook("agent.permission.after", async (event) => {
-    notifier.onPermissionResolved(event.agent.id);
+    notifier.onPermissionResolved(event.agent.id, event.requestId);
   });
 
   server.handle(testPush, () => notifier.test());

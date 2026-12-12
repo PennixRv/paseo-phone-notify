@@ -29,6 +29,10 @@ export interface PhonePushResult {
   detail: string;
 }
 
+export interface PhonePushSubmission extends PhonePushResult {
+  ticketIds?: string[];
+}
+
 export function paseoHome(): string {
   const configured = process.env.PASEO_HOME?.trim();
   return configured ? configured : join(homedir(), ".paseo");
@@ -114,7 +118,7 @@ export function previewText(text: string | null | undefined): string | null {
   return trimmed.length > 0 ? `${trimmed}...` : normalized.slice(0, PREVIEW_LIMIT);
 }
 
-export async function sendPhonePush(message: PhonePush): Promise<PhonePushResult> {
+export async function sendPhonePush(message: PhonePush): Promise<PhonePushSubmission> {
   const tokens = loadActivePushTokens(paseoHome());
   if (tokens.length === 0) {
     return {
@@ -162,18 +166,28 @@ export async function sendPhonePush(message: PhonePush): Promise<PhonePushResult
         detail: "Expo returned an invalid push ticket response. Acceptance was not confirmed.",
       };
     }
-    const failure = parsed.data.data.find((ticket) => ticket.status === "error");
+    const tickets = parsed.data.data;
+    const ticketIds = tickets.filter((ticket) => ticket.status === "ok").map((ticket) => ticket.id);
+    const failure = tickets.find((ticket) => ticket.status === "error");
     if (failure) {
+      const error = tokens.reduce(
+        (detail, token) => detail.replaceAll(token, "[redacted]"),
+        failure.message ?? failure.details?.error ?? "Expo rejected the notification.",
+      );
       return {
         devices: tokens.length,
         status: "failed",
-        detail: failure.message ?? failure.details?.error ?? "Expo rejected the notification",
+        detail: ticketIds.length
+          ? `Expo accepted ${ticketIds.length} of ${tokens.length} subscriptions. Device delivery is not confirmed. ${error}`
+          : error,
+        ticketIds,
       };
     }
     return {
       devices: tokens.length,
       status: "accepted",
       detail: `Expo accepted notifications for ${tokens.length} phone subscription(s). Device delivery is not confirmed.`,
+      ticketIds,
     };
   } catch {
     return {
@@ -181,7 +195,7 @@ export async function sendPhonePush(message: PhonePush): Promise<PhonePushResult
       status: "failed",
       detail: controller.signal.aborted
         ? "Push request timed out. Acceptance and device delivery are unconfirmed."
-        : "Push request or receipt could not be read. Acceptance and device delivery are unconfirmed.",
+        : "Push request failed or its ticket could not be read. Acceptance and device delivery are unconfirmed.",
     };
   } finally {
     clearTimeout(timeout);

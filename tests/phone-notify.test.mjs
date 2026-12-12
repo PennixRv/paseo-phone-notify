@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
+import contribute from "../index.server.ts";
 import { createNotifier } from "../server/notify.ts";
 import { sendPhonePush } from "../server/push.ts";
 import { preferences } from "../shared/preferences.ts";
@@ -15,7 +16,14 @@ let state;
 let notifier;
 let timeline;
 const agent = { id: "fixture-agent", title: "Fixture", workspaceId: "fixture-workspace" };
-const permission = { agent, request: { title: "Approve fixture", description: "Fixture only" } };
+const permission = {
+  agent,
+  request: { id: "fixture-request-a", title: "Approve fixture A", description: "Fixture only" },
+};
+const otherPermission = {
+  agent,
+  request: { ...permission.request, id: "fixture-request-b", title: "Approve fixture B" },
+};
 const message = { title: "Fixture", body: "Controlled test only" };
 const accepted = () => Response.json({ data: [{ status: "ok", id: "fixture-ticket" }] });
 const ready = (patch = {}) => ({
@@ -135,40 +143,77 @@ test("event switches and background/subagent filters retain their meaning", asyn
   assert.equal(fetchMock.mock.callCount(), 3);
 });
 
-test("permission requests deduplicate in flight and after acceptance until resolved", async () => {
-  await Promise.all([notifier.onPermission(permission), notifier.onPermission(permission)]);
-  await notifier.onPermission(permission);
-  assert.equal(fetchMock.mock.callCount(), 1);
-  notifier.onPermissionResolved(agent.id);
-  await notifier.onPermission(permission);
-  assert.equal(fetchMock.mock.callCount(), 2);
+test("native permission hooks keep interleaved requests independent until each resolves", async () => {
+  const hooks = new Map();
+  const cleanup = contribute({
+    registerSettings: () => ({ read: async () => state }),
+    addHook(name, handler) {
+      hooks.set(name, handler);
+      return () => hooks.delete(name);
+    },
+    handle() {},
+  });
+  try {
+    const before = hooks.get("agent.permission.before");
+    const after = hooks.get("agent.permission.after");
+    await Promise.all([before(permission), before(permission), before(otherPermission)]);
+    assert.deepEqual(fetchMock.mock.calls.map(({ arguments: [, request] }) =>
+      JSON.parse(request.body)[0].body), ["Approve fixture A Fixture only", "Approve fixture B Fixture only"]);
+
+    await after({ agent: { ...agent, id: "another-agent" }, requestId: permission.request.id });
+    await after({ agent, requestId: "unknown-request" });
+    await before(permission);
+    assert.equal(fetchMock.mock.callCount(), 2);
+
+    await after({ agent, requestId: otherPermission.request.id });
+    await before(permission);
+    assert.equal(fetchMock.mock.callCount(), 2);
+    await before(otherPermission);
+    assert.equal(fetchMock.mock.callCount(), 3);
+    await after({ agent, requestId: permission.request.id });
+    await before(permission);
+    assert.equal(fetchMock.mock.callCount(), 4);
+  } finally {
+    cleanup();
+  }
 });
 
-test("permission rejection releases deduplication so the next request can retry", async () => {
+test("a rejected submission does not resend the same request or suppress the next request", async () => {
   fetchMock.mock.mockImplementation(async () => Response.json({
     data: [{ status: "error", details: { error: "DeviceNotRegistered" } }],
   }));
   await notifier.onPermission(permission);
   fetchMock.mock.mockImplementation(async () => accepted());
   await notifier.onPermission(permission);
+  assert.equal(fetchMock.mock.callCount(), 1);
+  await notifier.onPermission(otherPermission);
   assert.equal(fetchMock.mock.callCount(), 2);
 });
 
-test("late failure of a resolved permission cannot clear the next pending request", { timeout: 2_000 }, async () => {
+test("a permission resolved while reading settings does not send a stale notification", async () => {
+  const read = Promise.withResolvers();
+  const pending = createNotifier({ read: () => read.promise });
+  const notification = pending.onPermission(permission);
+  pending.onPermissionResolved(agent.id, permission.request.id);
+  read.resolve(ready());
+  await notification;
+  assert.equal(fetchMock.mock.callCount(), 0);
+});
+
+test("late failure of a resolved request cannot clear another in-flight request", { timeout: 2_000 }, async () => {
   const first = Promise.withResolvers();
   const second = Promise.withResolvers();
   const responses = [first.promise, second.promise];
   fetchMock.mock.mockImplementation(() => responses.shift() ?? accepted());
   const firstPending = notifier.onPermission(permission);
-  await new Promise(setImmediate);
-  notifier.onPermissionResolved(agent.id);
-  const secondPending = notifier.onPermission(permission);
+  const secondPending = notifier.onPermission(otherPermission);
   await new Promise(setImmediate);
   try {
     assert.equal(fetchMock.mock.callCount(), 2);
+    notifier.onPermissionResolved(agent.id, permission.request.id);
     first.reject(new Error("Fixture late failure"));
     await firstPending;
-    await notifier.onPermission(permission);
+    await notifier.onPermission(otherPermission);
     assert.equal(fetchMock.mock.callCount(), 2);
   } finally {
     first.resolve(accepted());
@@ -180,11 +225,13 @@ test("late failure of a resolved permission cannot clear the next pending reques
 test("test RPC sends fixed content without reading session content or routing data", async () => {
   const result = await notifier.test();
   assert.equal(testPush.output.parse(result).status, "accepted");
+  assert.deepEqual(Object.keys(result).sort(), ["detail", "devices", "status"]);
   assert.equal(timeline.mock.callCount(), 0);
   const [push] = JSON.parse(fetchMock.mock.calls[0].arguments[1].body);
   assert.match(push.body, /^Test notification\./);
   assert.equal(push.data, undefined);
   assert.match(result.detail, /Device delivery is not confirmed/);
+  assert.match(console.log.mock.calls[0].arguments[0], /test .*expoTickets=\["fixture-ticket"\]/);
 });
 
 test("no active subscriptions does not issue a request", async () => {
@@ -199,7 +246,7 @@ for (const [name, response] of [
   ["no tickets", () => Response.json({ data: [] })],
   ["missing data", () => Response.json({})],
   ["unknown ticket status", () => Response.json({ data: [{ status: "pending" }] })],
-  ["acceptance without receipt ID", () => Response.json({ data: [{ status: "ok" }] })],
+  ["acceptance without ticket ID", () => Response.json({ data: [{ status: "ok" }] })],
   ["wrong ticket count", () => Response.json({ data: [
     { status: "ok", id: "one" }, { status: "ok", id: "two" },
   ] })],
@@ -223,17 +270,26 @@ test("native Expo rejection preserves the useful error without claiming acceptan
   assert.equal(result.detail, "Fixture rejection");
 });
 
-test("mixed receipts do not claim all subscriptions were accepted", async () => {
+test("mixed tickets leave accepted IDs available for receipt lookup without resending", async () => {
   writeFileSync(join(home, "push-tokens.json"), JSON.stringify({
-    subscriptions: ["one", "two"].map((token) => ({ token, expiresAt: "2099-01-01T00:00:00Z" })),
+    subscriptions: ["fixture-token-one", "fixture-token-two"].map(
+      (token) => ({ token, expiresAt: "2099-01-01T00:00:00Z" }),
+    ),
   }));
   fetchMock.mock.mockImplementation(async () => Response.json({ data: [
-    { status: "ok", id: "one" }, { status: "error", message: "Second rejected" },
+    { status: "ok", id: "fixture-ticket" },
+    { status: "error", message: "Rejected fixture-token-two" },
   ] }));
-  assert.equal((await sendPhonePush(message)).status, "failed");
+  await notifier.onPermission(permission);
+  await notifier.onPermission(permission);
+  assert.equal(fetchMock.mock.callCount(), 1);
+  const [line, detail] = console.error.mock.calls[0].arguments;
+  assert.match(line, /request="fixture-request-a".*status=failed expoTickets=\["fixture-ticket"\]/);
+  assert.match(detail, /accepted 1 of 2 subscriptions.*Device delivery is not confirmed/);
+  assert.doesNotMatch(line + detail, /fixture-token-/);
 });
 
-test("fetch aborts after 10 seconds; timeout releases permission deduplication", { timeout: 2_000 }, async (t) => {
+test("fetch aborts after 10 seconds without retrying an uncertain permission send", { timeout: 2_000 }, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   fetchMock.mock.mockImplementation((_url, { signal }) => new Promise((_resolve, reject) => {
     signal.addEventListener("abort", () => reject(signal.reason), { once: true });
@@ -253,6 +309,8 @@ test("fetch aborts after 10 seconds; timeout releases permission deduplication",
   await permissionPending;
   fetchMock.mock.mockImplementation(async () => accepted());
   await notifier.onPermission(permission);
+  assert.equal(fetchMock.mock.callCount(), 2);
+  await notifier.onPermission(otherPermission);
   assert.equal(fetchMock.mock.callCount(), 3);
 });
 

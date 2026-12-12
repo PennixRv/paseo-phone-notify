@@ -6,10 +6,17 @@ import type {
   PluginTurnOutcome,
 } from "@getpaseo/plugin/server";
 import { preferences, type NotifyPreferences } from "../shared/preferences";
-import { paseoHome, previewText, readServerId, sendPhonePush, type PhonePushResult } from "./push";
+import {
+  paseoHome,
+  previewText,
+  readServerId,
+  sendPhonePush,
+  type PhonePushResult,
+  type PhonePushSubmission,
+} from "./push";
 
 type PaseoApi = PluginHandlerContext["paseo"];
-type AgentPermissionRequest = PluginHookEvents["agent.permission.before"]["request"];
+type PermissionEvent = PluginHookEvents["agent.permission.before"];
 
 type SettingsHandle = PluginSettings<typeof preferences.schema>;
 const readyPreferences = preferences.schema.extend({
@@ -40,22 +47,32 @@ export function createNotifier(settings: SettingsHandle) {
     }) {
       return deliverTurn(settings, event);
     },
-    async onPermission(event: { agent: PluginHookAgent; request: AgentPermissionRequest }) {
-      if (pendingPermission.has(event.agent.id)) return;
+    async onPermission({ agent, request }: PermissionEvent) {
+      const key = JSON.stringify([agent.id, request.id]);
+      if (pendingPermission.has(key)) return;
       const token = Symbol();
-      pendingPermission.set(event.agent.id, token);
-      let accepted = false;
-      try {
-        const result = await deliverPermission(settings, event);
-        accepted = result.status === "accepted";
-      } finally {
-        if (!accepted && pendingPermission.get(event.agent.id) === token) {
-          pendingPermission.delete(event.agent.id);
-        }
+      pendingPermission.set(key, token);
+
+      const prefs = await readPreferences(settings);
+      if (pendingPermission.get(key) !== token) return;
+      if (!prefs || !prefs.enabled || !prefs.onPermission || !shouldNotifyAgent(agent, prefs)) {
+        pendingPermission.delete(key);
+        return;
+      }
+
+      const result = await sendPhonePush({
+        title: `${agentName(agent)} needs you`,
+        body: permissionBody(request),
+        data: attentionData(agent, "permission"),
+      });
+      logResult(`permission agent=${agent.id} request=${JSON.stringify(request.id)}`, result);
+      // A failed submission can still have reached Expo. Only release an unsent attempt here.
+      if (result.status === "no-device" && pendingPermission.get(key) === token) {
+        pendingPermission.delete(key);
       }
     },
-    onPermissionResolved(agentId: string) {
-      pendingPermission.delete(agentId);
+    onPermissionResolved(agentId: string, requestId: string) {
+      pendingPermission.delete(JSON.stringify([agentId, requestId]));
     },
     async test(): Promise<PhonePushResult> {
       const prefs = await readPreferences(settings);
@@ -67,10 +84,13 @@ export function createNotifier(settings: SettingsHandle) {
           detail: "Phone notify is disabled. Enable it before sending a test.",
         };
       }
-      return sendPhonePush({
+      const result = await sendPhonePush({
         title: "Phone notify",
         body: "Test notification. Finished turns, failures, and requests that need you will also be sent to this phone.",
       });
+      logResult("test", result);
+      const { devices, status, detail } = result;
+      return { devices, status, detail };
     },
   };
 }
@@ -104,29 +124,7 @@ async function deliverTurn(
     body,
     data: attentionData(event.agent, reason),
   });
-  logResult(event.agent.id, reason, result);
-}
-
-async function deliverPermission(
-  settings: SettingsHandle,
-  event: { agent: PluginHookAgent; request: AgentPermissionRequest },
-): Promise<PhonePushResult> {
-  const prefs = await readPreferences(settings);
-  if (!prefs) return { devices: 0, status: "failed", detail: SETTINGS_ERROR };
-  if (!prefs.enabled || !prefs.onPermission || !shouldNotifyAgent(event.agent, prefs)) {
-    return {
-      devices: 0,
-      status: "skipped",
-      detail: "Permission notification is disabled for this agent.",
-    };
-  }
-  const result = await sendPhonePush({
-    title: `${agentName(event.agent)} needs you`,
-    body: permissionBody(event.request),
-    data: attentionData(event.agent, "permission"),
-  });
-  logResult(event.agent.id, "permission", result);
-  return result;
+  logResult(`${reason} agent=${event.agent.id} turn=${JSON.stringify(event.turnId)}`, result);
 }
 
 async function readPreferences(settings: SettingsHandle): Promise<NotifyPreferences | null> {
@@ -195,7 +193,7 @@ async function latestAssistantPreview(
   }
 }
 
-function permissionBody(request: AgentPermissionRequest): string {
+function permissionBody(request: PermissionEvent["request"]): string {
   const title = request.title?.trim();
   const description = request.description?.trim();
   const parts = [title, description && description !== title ? description : null].filter(
@@ -219,9 +217,11 @@ function attentionData(
   };
 }
 
-function logResult(agentId: string, reason: string, result: PhonePushResult): void {
-  if (result.status === "skipped") return;
-  const line = `phone-notify: ${reason} agent=${agentId} devices=${result.devices} status=${result.status}`;
+function logResult(event: string, result: PhonePushSubmission): void {
+  const tickets = result.ticketIds?.length
+    ? ` expoTickets=${JSON.stringify(result.ticketIds)}`
+    : "";
+  const line = `phone-notify: ${event} devices=${result.devices} status=${result.status}${tickets}`;
   if (result.status === "accepted") console.log(line);
   else console.error(line, result.detail);
 }
