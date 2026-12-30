@@ -4,6 +4,18 @@ Paseo plugin that pushes finished turns, failures, and permission requests to ph
 
 The listing page is `OVERVIEW.md`. This plugin reads `push-tokens.json` on the daemon at runtime. Do not commit that file, daemon config, or push tokens.
 
+## 安装前确认默认推送范围
+
+正常首次初始化及“Restore defaults”采用启用默认值：插件、完成、失败和权限请求通知为开，
+取消通知和纳入子代理为关。形成完整有效的`ready`设置且已有未过期订阅时，就可自动发送，
+不另等一次启用操作；恢复默认会重新启用之前关闭的通知。订阅存在只是接收前提，不证明每台
+手机当前仍属于预期接收人。安装或恢复默认前，确认这些接收设备及下述外发内容；要停用，
+在Plugins > Phone notify关闭Enabled，自动和测试通知都会停止。
+
+通知发往该daemon中所有未过期订阅，经Expo转交手机推送服务。标题包含主机名和Agent标题，
+正文可能含约220字符的回复预览、权限标题／描述或错误消息，并带路由标识。截短及移除Markdown
+不等于脱敏，也没有单独的“只发状态”默认。固定正文测试仍是外部推送请求，只是不含会话正文。
+
 ## Choose the release source
 
 The [public Paseo listing](https://paseo.sh/plugins/opennavo/phone-notify) is the upstream
@@ -63,6 +75,8 @@ Disabling Phone notify also blocks the test notification on the server.
    `error` gives the provider failure. For `DeviceNotRegistered`, stop testing that subscription
    until the phone reconnects and re-registers through Paseo. Paseo owns the subscriptions file;
    the plugin does not edit it. Keep ticket IDs in host diagnostics and out of shared reports.
+   分享排障结果前，还应遮蔽主机名、服务器／工作区／Agent／回合／请求标识、标题及预览；
+   只保留必要时间、状态和交付阶段，不附原始日志、订阅文件或未经处理的手机截图。
 3. **Device receipt.** On the intended phone, check the system notification list, note whether
    the app was foregrounded or backgrounded, and record the arrival time and display behavior.
    For a controlled turn or permission event, also open the notification and verify the target

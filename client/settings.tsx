@@ -71,7 +71,9 @@ function NotifyControls({
     <SettingsSection title="Phone notify">
       <Text style={mutedStyle}>
         Uses the phones already registered with this host. A notification is still sent while you
-        are looking at the agent. When nobody is connected, Paseo also sends its own notification.
+        are looking at the agent. Defaults enable reply, error and permission previews through Expo;
+        restoring defaults re-enables notifications. Confirm the registered recipients. Paseo may also
+        send its own notification under its attention rules.
       </Text>
       <SettingsCard>
         <SettingsSwitch

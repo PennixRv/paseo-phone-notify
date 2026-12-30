@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import contribute from "../index.server.ts";
@@ -76,6 +76,10 @@ afterEach(() => {
 });
 
 test("native first-run defaults are consumed only as complete ready values", async () => {
+  assert.deepEqual(preferences.schema.parse({}), {
+    enabled: true, onCompleted: true, onFailed: true, onPermission: true,
+    onCanceled: false, includeSubagents: false,
+  });
   await notifier.onTurn(turn());
   assert.equal(fetchMock.mock.callCount(), 1);
   const [url, request] = fetchMock.mock.calls[0].arguments;
@@ -83,10 +87,35 @@ test("native first-run defaults are consumed only as complete ready values", asy
   assert.ok(request.signal instanceof AbortSignal);
   const [push] = JSON.parse(request.body);
   assert.equal(push.to, "fixture-token-not-a-real-device");
+  assert.equal(push.title, `${hostname()} · Fixture finished`);
   assert.equal(push.body, "Fixture reply");
   assert.equal(push.data.agentId, agent.id);
   assert.equal(push.data.serverId, "fixture-server");
   assert.match(console.log.mock.calls[0].arguments[0], /status=accepted/);
+});
+
+test("all unexpired subscriptions receive the default preview and routing fields", async () => {
+  writeFileSync(join(home, "push-tokens.json"), JSON.stringify({
+    subscriptions: [
+      { token: "fixture-one", expiresAt: "2099-01-01T00:00:00Z" },
+      { token: "fixture-expired", expiresAt: "2000-01-01T00:00:00Z" },
+      { token: "fixture-two", expiresAt: "2099-01-01T00:00:00Z" },
+    ],
+  }));
+  fetchMock.mock.mockImplementation(async () => Response.json({
+    data: [{ status: "ok", id: "ticket-one" }, { status: "ok", id: "ticket-two" }],
+  }));
+  await notifier.onTurn(turn());
+  const pushes = JSON.parse(fetchMock.mock.calls[0].arguments[1].body);
+  assert.deepEqual(pushes.map((push) => push.to), ["fixture-one", "fixture-two"]);
+  for (const push of pushes) {
+    assert.equal(push.body, "Fixture reply");
+    assert.deepEqual(push.data, {
+      serverId: "fixture-server", workspaceId: "fixture-workspace",
+      agentId: "fixture-agent", reason: "finished",
+    });
+    assert.equal(push.sound, "default");
+  }
 });
 
 test("disabled settings prevent turns, permission requests and the test RPC", async () => {
