@@ -2,6 +2,10 @@ import { readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import type { AccessAccountEntry, PaseoApi } from "@getpaseo/client";
+import { BUILT_IN_OWNER_ACCOUNT_ID } from "@getpaseo/protocol/access";
+import { NotificationPreferencesSchema, NotificationPluginsPreferencesSchema,
+  normalizeNotificationPreferences, shouldDeliverNotification } from "@getpaseo/protocol/notification-preferences";
 
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
 const PREVIEW_LIMIT = 220;
@@ -38,45 +42,84 @@ export function paseoHome(): string {
   return configured ? configured : join(homedir(), ".paseo");
 }
 
-export function loadActivePushTokens(home: string, now = Date.now()): string[] {
+class PushEligibilityError extends Error {}
+
+const phonePreferences = NotificationPreferencesSchema.extend({
+  enabled: z.boolean(), hidePreviews: z.boolean(), plugins: NotificationPluginsPreferencesSchema.required(),
+});
+const subscription = z.object({
+  token: z.string().trim().min(1), expiresAt: z.iso.datetime({ offset: true }),
+  preferences: phonePreferences,
+  auth: z.object({
+    version: z.literal(1), accountId: z.literal(BUILT_IN_OWNER_ACCOUNT_ID), sessionId: z.string().min(1),
+    authMethod: z.enum(["local_credential", "password", "device_key"]),
+    parentSessionId: z.null(), credentialId: z.string().min(1).nullable(),
+    permissionCeiling: z.null(), scope: z.null(), sessionExpiresAt: z.iso.datetime({ offset: true }).nullable(),
+  }),
+});
+
+async function personalOwner(paseo: PaseoApi) {
+  const { accounts } = await paseo.access.accounts.list();
+  const humans = accounts.filter(account => !account.service);
+  const owner = humans.length === 1 && humans[0].id === BUILT_IN_OWNER_ACCOUNT_ID ? humans[0] : undefined;
+  if (!owner) throw new PushEligibilityError("Only a personal built-in Owner deployment is supported; no push was submitted.");
+  const sessions = await paseo.access.sessions.list({ includeInternal: false });
+  for (const session of sessions) {
+    if (accounts.some(account => account.service && account.id === session.accountId)) continue;
+    if (session.accountId !== owner.id || !["local_credential", "password", "device_key"].includes(session.authMethod ?? ""))
+      throw new PushEligibilityError("External or unknown account authentication is unsupported; no push was submitted.");
+  }
+  return { owner, sessions };
+}
+
+function activeSubscriptions(home: string, owner: AccessAccountEntry,
+  sessions: Awaited<ReturnType<PaseoApi["access"]["sessions"]["list"]>>, now = Date.now()) {
   let raw: string;
   try {
     raw = readFileSync(join(home, "push-tokens.json"), "utf8");
-  } catch {
-    return [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw new PushEligibilityError("The phone subscription store could not be read; check its owner and access before retrying.");
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw) as unknown;
   } catch {
-    return [];
+    throw new PushEligibilityError("The phone subscription store contains invalid JSON; preserve it and reconnect through Paseo.");
   }
-  if (!parsed || typeof parsed !== "object") return [];
-
-  const subscriptions = (parsed as { subscriptions?: unknown }).subscriptions;
-  if (!Array.isArray(subscriptions)) return [];
-
-  const tokens: string[] = [];
+  const store = z.object({ subscriptions: z.array(z.unknown()) }).safeParse(parsed);
+  if (!store.success) throw new PushEligibilityError("The phone subscription store has an unknown structure; no push was submitted.");
+  const subscriptions = store.data.subscriptions;
+  const active: z.output<typeof subscription>[] = [];
+  const seen = new Set<string>();
   for (const value of subscriptions) {
-    if (!value || typeof value !== "object") continue;
-    const candidate = value as { token?: unknown; expiresAt?: unknown };
-    if (typeof candidate.token !== "string" || typeof candidate.expiresAt !== "string") continue;
-    const token = candidate.token.trim();
-    const expiresAt = Date.parse(candidate.expiresAt);
-    if (!token || !Number.isFinite(expiresAt) || expiresAt <= now) continue;
-    tokens.push(token);
+    const lease = z.object({ expiresAt: z.iso.datetime({ offset: true }) }).safeParse(value);
+    if (!lease.success) throw new PushEligibilityError("A phone subscription lease is unreadable; no push was submitted.");
+    if (Date.parse(lease.data.expiresAt) <= now) continue;
+    const checked = subscription.safeParse(value);
+    if (!checked.success) throw new PushEligibilityError("Phone ownership or notification preferences are unknown or unsupported; reconnect the Owner phone through Paseo.");
+    const candidate = checked.data;
+    if (candidate.auth.sessionExpiresAt !== null && Date.parse(candidate.auth.sessionExpiresAt) <= now) continue;
+    if (candidate.auth.authMethod === "device_key" && candidate.auth.credentialId === null)
+      throw new PushEligibilityError("The phone device credential is unknown; reconnect the Owner phone through Paseo.");
+    const connected = sessions.find(session => session.sessionId === candidate.auth.sessionId);
+    if (connected) {
+      if (connected.accountId !== candidate.auth.accountId || connected.authMethod !== candidate.auth.authMethod
+          || connected.credentialId !== candidate.auth.credentialId)
+        throw new PushEligibilityError("The phone subscription conflicts with its current public session; no push was submitted.");
+      if (!connected.permissions.includes("workspace.read")) continue;
+    }
+    if (candidate.auth.credentialId !== null) {
+      if (!owner.credentials) throw new PushEligibilityError("Current Owner credentials are unavailable; no push was submitted.");
+      if (!owner.credentials.some(credential =>
+        credential.id === candidate.auth.credentialId && credential.revokedAt === null)) continue;
+    }
+    if (seen.has(candidate.token)) throw new PushEligibilityError("Duplicate phone subscriptions require native reconciliation; no push was submitted.");
+    seen.add(candidate.token);
+    active.push(candidate);
   }
-  return tokens;
-}
-
-export function readServerId(home: string): string | null {
-  try {
-    const id = readFileSync(join(home, "server-id"), "utf8").trim();
-    return id.length > 0 ? id : null;
-  } catch {
-    return null;
-  }
+  return active;
 }
 
 function markdownToText(text: string): string {
@@ -118,15 +161,31 @@ export function previewText(text: string | null | undefined): string | null {
   return trimmed.length > 0 ? `${trimmed}...` : normalized.slice(0, PREVIEW_LIMIT);
 }
 
-export async function sendPhonePush(message: PhonePush): Promise<PhonePushSubmission> {
-  const tokens = loadActivePushTokens(paseoHome());
-  if (tokens.length === 0) {
+export async function sendPhonePush(message: PhonePush, paseo: PaseoApi,
+  beforeSubmit: () => Promise<boolean>, onSubmit: () => boolean = () => true): Promise<PhonePushSubmission> {
+  let active: ReturnType<typeof activeSubscriptions>;
+  try {
+    // Public account/credential facts are re-read for every submission, never cached as an authorization engine.
+    const { owner, sessions } = await personalOwner(paseo);
+    if (!await beforeSubmit()) return { devices: 0, status: "skipped", detail: "Notification is no longer eligible; nothing was submitted." };
+    // No await after this read: consume the latest device preferences immediately before fetch.
+    active = activeSubscriptions(paseoHome(), owner, sessions);
+  } catch (error) {
+    return { devices: 0, status: "failed", detail: error instanceof PushEligibilityError ? error.message
+      : "Public Owner or subscription state could not be verified; no notification was submitted." };
+  }
+  if (active.length === 0) {
     return {
       devices: 0,
       status: "no-device",
       detail: "No active phone subscription. Open Paseo on the phone, connect it to this host, and try again.",
     };
   }
+  const eligible = active.filter(item => shouldDeliverNotification(normalizeNotificationPreferences(item.preferences),
+    { kind: "plugin", pluginId: "phone-notify" }));
+  if (!eligible.length) return { devices: 0, status: "skipped", detail: "Phone notification preferences disable or mute Phone notify." };
+  const tokens = eligible.map(item => item.token);
+  if (!onSubmit()) return { devices: 0, status: "skipped", detail: "The permission observation changed; nothing was submitted." };
 
   const title = hostname() + " · " + (markdownToText(message.title) || "Phone notify");
   const controller = new AbortController();
@@ -140,11 +199,12 @@ export async function sendPhonePush(message: PhonePush): Promise<PhonePushSubmis
         "content-type": "application/json",
       },
       body: JSON.stringify(
-        tokens.map((token) => ({
+        eligible.map(({ token, preferences }) => ({
           to: token,
-          title,
-          body: message.body,
+          title: preferences.hidePreviews ? hostname() + " · Phone notify" : title,
+          body: preferences.hidePreviews ? "An agent needs your attention. Open Paseo to view it." : message.body,
           sound: "default",
+          priority: "high",
           ...(message.data ? { data: message.data } : {}),
         })),
       ),

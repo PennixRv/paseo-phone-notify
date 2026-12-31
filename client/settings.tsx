@@ -70,10 +70,11 @@ function NotifyControls({
   return (
     <SettingsSection title="Phone notify">
       <Text style={mutedStyle}>
-        Uses the phones already registered with this host. A notification is still sent while you
-        are looking at the agent. Defaults enable reply, error and permission previews through Expo;
-        restoring defaults re-enables notifications. Confirm the registered recipients. Paseo may also
-        send its own notification under its attention rules.
+        For a personal built-in Owner only. Sends to verifiable Owner phones through Expo, respecting
+        device muting and hidden previews, even while you are looking at the agent. Defaults enable
+        reply, error and permission previews; restoring defaults re-enables notifications. Confirm the
+        recipients. Live revocation cannot be fully verified, and submitted messages cannot be recalled.
+        Shared users or external authentication are unsupported. Paseo may also send native notifications.
       </Text>
       <SettingsCard>
         <SettingsSwitch
