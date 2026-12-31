@@ -52,7 +52,7 @@ const subscription = z.object({
   preferences: phonePreferences,
   auth: z.object({
     version: z.literal(1), accountId: z.literal(BUILT_IN_OWNER_ACCOUNT_ID), sessionId: z.string().min(1),
-    authMethod: z.enum(["local_credential", "password", "device_key"]),
+    authMethod: z.string().min(1),
     parentSessionId: z.null(), credentialId: z.string().min(1).nullable(),
     permissionCeiling: z.null(), scope: z.null(), sessionExpiresAt: z.iso.datetime({ offset: true }).nullable(),
   }),
@@ -64,11 +64,6 @@ async function personalOwner(paseo: PaseoApi) {
   const owner = humans.length === 1 && humans[0].id === BUILT_IN_OWNER_ACCOUNT_ID ? humans[0] : undefined;
   if (!owner) throw new PushEligibilityError("Only a personal built-in Owner deployment is supported; no push was submitted.");
   const sessions = await paseo.access.sessions.list({ includeInternal: false });
-  for (const session of sessions) {
-    if (accounts.some(account => account.service && account.id === session.accountId)) continue;
-    if (session.accountId !== owner.id || !["local_credential", "password", "device_key"].includes(session.authMethod ?? ""))
-      throw new PushEligibilityError("External or unknown account authentication is unsupported; no push was submitted.");
-  }
   return { owner, sessions };
 }
 

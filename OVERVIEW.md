@@ -13,7 +13,7 @@ Background agents are skipped. Subagents are skipped unless Include subagents is
 
 权限通知独立观察公开 `pendingPermissions`，不阻塞权限 before Hook；提交前已解决或取消的请求不发送。完成预览沿准确目标回合完整分页读取，读取失败时只发状态。
 
-仅支持个人内置 Owner：公开账号、会话和订阅来源必须可核验，其他人工账号、外部认证、未知来源或偏好均拒绝发送。已知凭据撤销和会话过期也会阻止发送；缺少新字段的旧订阅需通过 Paseo 重新连接手机，不手改文件。这不能覆盖宿主内存中的所有实时撤权，也不能撤回已提交消息；共享多用户／外部认证部署不能依赖本插件实现逐接收人授权。
+仅支持个人内置 Owner：公开账号、会话和订阅来源必须可核验，其他人工账号、未知来源或偏好仍拒绝发送。不另设认证方式白名单，不要求登记新的设备密钥，兼容 Paseo 已接受的现有连接，包括免认证连接；无关 Owner 连接不阻断手机。已知凭据撤销和会话过期仍阻止发送；缺少新字段的旧订阅通过 Paseo 重新连接手机，不手改文件。这不能覆盖宿主内存中的所有实时撤权，也不能撤回已提交消息；共享多用户部署不能依赖本插件实现逐接收人授权。
 
 Disabling Phone notify prevents automatic and test notifications. Unavailable or invalid settings
 also prevent sending; reload or restore defaults in the settings screen before retrying.

@@ -74,7 +74,8 @@ function NotifyControls({
         device muting and hidden previews, even while you are looking at the agent. Defaults enable
         reply, error and permission previews; restoring defaults re-enables notifications. Confirm the
         recipients. Live revocation cannot be fully verified, and submitted messages cannot be recalled.
-        Shared users or external authentication are unsupported. Paseo may also send native notifications.
+        Uses your existing Paseo connection; no new device enrollment or authentication method is required.
+        Shared users or unknown subscription ownership are unsupported. Paseo may also send native notifications.
       </Text>
       <SettingsCard>
         <SettingsSwitch

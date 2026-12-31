@@ -416,7 +416,38 @@ test("phone preferences are read after queued work and hide previews before Expo
   assert.equal(fetchMock.mock.callCount(), 1);
 });
 
-test("unsupported accounts, external authentication and unknown subscription data do not fall back to a send", async () => {
+test("unrelated Owner connections do not block an authenticated recipient phone", async () => {
+  sessions.push({ sessionId: "desktop-session", accountId: "owner", authMethod: "unprotected",
+    credentialId: null, permissions: ["workspace.read"] });
+  assert.equal((await notifier.test()).status, "accepted");
+  assert.equal(fetchMock.mock.callCount(), 1);
+});
+
+test("native Owner authentication does not require a new device enrollment", async () => {
+  for (const authMethod of ["unprotected", "password", "header_bearer", "hub", "plugin"]) {
+    const recipient = phone("fixture-token-not-a-real-device");
+    recipient.auth.authMethod = authMethod;
+    recipient.auth.credentialId = null;
+    sessions[0].authMethod = authMethod;
+    sessions[0].credentialId = null;
+    writeFileSync(join(home, "push-tokens.json"), JSON.stringify({ subscriptions: [recipient] }));
+    assert.equal((await notifier.test()).status, "accepted");
+  }
+  assert.equal(fetchMock.mock.callCount(), 5);
+});
+
+test("a recipient with missing authentication source is rejected even while offline", async () => {
+  sessions = [];
+  for (const authMethod of ["", undefined]) {
+    const recipient = phone("fixture-token-not-a-real-device");
+    recipient.auth.authMethod = authMethod;
+    writeFileSync(join(home, "push-tokens.json"), JSON.stringify({ subscriptions: [recipient] }));
+    assert.equal((await notifier.test()).status, "failed");
+  }
+  assert.equal(fetchMock.mock.callCount(), 0);
+});
+
+test("unsupported accounts, recipient session conflicts and unknown subscription data do not fall back to a send", async () => {
   accounts.push({ id: "collaborator", service: false });
   assert.equal((await notifier.test()).status, "failed");
   accounts.pop();
