@@ -49,6 +49,8 @@ the runtime ID and `running` status alone do not identify the release.
 
 ## Develop and check
 
+受管 Git 安装由 `paseo-plugin.json` 的 `build` 步骤执行锁定的 `npm ci`，明确安装开发依赖并禁用生命周期脚本。官方编译器还需解析公开 SDK 的类型依赖，因此不能只安装生产依赖，也不能用已有 `node_modules` 的源码目录代替干净取得的发行源码验收。
+
 Development checks (Node.js 24.7 or later; uses the built-in test runner and TypeScript support):
 
 ```bash

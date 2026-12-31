@@ -3,6 +3,7 @@
   "name": "Phone notify",
   "description": "Push finished turns, failures, and permission requests to phones already registered with this daemon.",
   "media": ["assets/screenshot.png"],
+  "build": [["npm", "ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"]],
   "requirements": {
     "paseo": ">=0.23.2"
   }

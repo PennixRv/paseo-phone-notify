@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
@@ -11,6 +11,17 @@ import { OwnedSubscriptions } from "../node_modules/@getpaseo/client/dist/connec
 import { sendPhonePush } from "../server/push.ts";
 import { preferences } from "../shared/preferences.ts";
 import { testPush } from "../shared/test-push.ts";
+
+test("managed Git acquisition installs the locked runtime and type dependencies", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../paseo-plugin.json", import.meta.url), "utf8"));
+  assert.deepEqual(manifest.build, [
+    ["npm", "ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
+  ]);
+  const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
+  for (const name of ["@getpaseo/client", "@getpaseo/plugin", "@getpaseo/protocol"]) {
+    assert.equal(lock.packages[`node_modules/${name}`].version, "0.23.2");
+  }
+});
 
 let home;
 let previousHome;
